@@ -20,7 +20,7 @@ tokio = { version = "1.43.0", features = [
 	"macros",
 	"sync",
 ] }
-walkdir = "2.5.0"
+walkdir = "3.1.1"
 bytemuck = "1.21.0"
 rustnn = { workspace = true }
 
