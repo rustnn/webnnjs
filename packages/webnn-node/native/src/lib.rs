@@ -104,6 +104,33 @@ fn nerr(status: Status, message: impl Into<String>) -> Error {
     Error::new(status, message.into())
 }
 
+// Keep validation failures distinguishable from backend, cache, and internal
+// failures. The JS bridge turns InvalidArg into an actual JavaScript TypeError,
+// for synchronous calls and promise rejections alike.
+fn builder_error(context: &str, err: impl Into<rustnn::error::Error>) -> Error {
+    use rustnn::error::{Error as RustnnError, GraphBuilderError as BuilderError};
+    let err = err.into();
+    let status = match &err {
+        RustnnError::GraphBuilderError {
+            source:
+                BuilderError::AllowedDataTypes(_)
+                | BuilderError::EmptyOutputHashMap
+                | BuilderError::DuplicateOutput { .. }
+                | BuilderError::EmptyInputName(_)
+                | BuilderError::EmptyOutputName(_)
+                | BuilderError::RequestedInputAsOutput { .. }
+                | BuilderError::RequestedConstantAsOutput { .. }
+                | BuilderError::InvalidOperand(_)
+                | BuilderError::ShapeInferenceError { .. }
+                | BuilderError::WrongConstantSize { .. }
+                | BuilderError::BuildWithInvalidOperand { .. }
+                | BuilderError::OutputNameConflictsWithOperand { .. },
+        } => Status::InvalidArg,
+        _ => Status::GenericFailure,
+    };
+    nerr(status, format!("{context} failed: {err}"))
+}
+
 fn lock_store() -> Result<std::sync::MutexGuard<'static, Store>> {
     STATE
         .lock()
@@ -619,7 +646,7 @@ pub fn builder_input(builder_handle: u32, name: String, descriptor_json: String)
         let operand = builder
             .builder
             .input(&name, &operand_desc)
-            .map_err(|e| nerr(Status::GenericFailure, format!("builder.input failed: {e}")))?;
+            .map_err(|e| builder_error("builder.input", e))?;
         let rustnn_id = builder.next_rustnn_operand_id;
         builder.next_rustnn_operand_id = builder.next_rustnn_operand_id.saturating_add(1);
         Ok(register_operand(
@@ -695,12 +722,9 @@ pub async fn builder_build(
             }
 
             let mut builder = builder_entry.builder;
-            let graph = builder.build(&rust_outputs).map_err(|e| {
-                nerr(
-                    Status::GenericFailure,
-                    format!("MLGraphBuilder::build failed: {e}"),
-                )
-            })?;
+            let graph = builder
+                .build(&rust_outputs)
+                .map_err(|e| builder_error("MLGraphBuilder::build", e))?;
 
             let graph_handle = session.next_graph_handle;
             session.next_graph_handle = session.next_graph_handle.saturating_add(1);
