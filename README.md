@@ -150,7 +150,7 @@ npm run test:wpt:fetch
 This runs `scripts/fetch-wpt.mjs`, which:
 
 1. Creates `.cache/` if needed
-2. On first run: shallow sparse clone (`--depth 1`, `--filter=blob:none`) of only `interfaces/` and `webnn/` → `.cache/wpt`
+2. On first run: shallow sparse clone (`--depth 1`, `--filter=blob:none`) of `interfaces/`, `resources/`, and `webnn/` → `.cache/wpt`
 3. On later runs: `git fetch` + `reset --hard origin/master` (same sparse paths; no full ~160k-file checkout)
 
 Override the location with `WPT_DIR` (same as rustnnpt).
@@ -196,6 +196,47 @@ Common options (pass after `--`):
 Float16 WPT tests require `Float16Array` (Node 24+ by default, or Node 22 with `--js-float16array`).
 
 Set `ORT_DYLIB_PATH` (or `demo/.env`) before running; the harness searches common ORT locations if unset.
+
+### Run WebNN validation tests
+
+The validation runner uses upstream `resources/testharness.js` and each file's
+`META: script` dependencies, executing the original assertions against the Node
+polyfill. Build once, then run all validation files or filter individual subtests:
+
+```bash
+npm run build
+npm run test:wpt:fetch
+export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
+npm run test:wpt:validation
+npm run test:wpt:validation -- --file argMinMax
+npm run test:wpt:validation -- 'argMin' --skip 'rank'
+npm run test:wpt:validation -- --file argMinMax --list
+npm run test:wpt:validation -- --report-json /tmp/validation.json --exit-zero
+# Use an existing WPT checkout instead of fetching:
+node scripts/wpt/run-validation.mjs --wpt-dir ../wpt --file relu
+```
+
+Names have the form `cpu::argMinMax::[argMin] Test with default options.`.
+Like rustnn's WPT trials, a positional filter matches a substring of the full
+name; `--exact` matches the entire name, and repeatable `--skip TEXT` excludes
+matches. `--list` lists selected tests without loading the native addon or running
+setup/test bodies. `--file` accepts a basename with or without `.https.any.js`.
+
+The default variant is `cpu`; use `--device gpu` or `--device npu` to select
+another WPT variant. Each file runs in a separate process, with a default
+120-second deadline (`--timeout-ms N`). Crashes, load errors, setup failures,
+and timeouts are reported as harness errors, and subsequent files still run.
+The runner prints each subtest status, failure details, and totals. JSON reports
+include all subtest results, harness status, captured worker output, and file
+durations; `WPT_REPORT_JSON` also sets the report path.
+
+Validation failures are expected while API validation and `opSupportLimits()`
+are incomplete. Exit status is 1 for test/harness failures and 2 for invalid
+arguments or a missing corpus; `--exit-zero` allows collecting a failing run
+successfully. Configure ORT through the environment for this runner;
+`demo/.env` is not loaded. `Float16Array` tests need Node 24+ (or the Node 22 flag
+mentioned above). This exercises the Node polyfill, without browser DOM or worker
+coverage.
 
 ## Run demos
 
