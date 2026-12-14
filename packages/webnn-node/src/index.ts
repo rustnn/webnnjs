@@ -1,11 +1,13 @@
 import { snapshotDownload } from '@huggingface/hub';
 import * as native from '@webnnjs/webnn-node-native';
+import { createOpSupportLimits, type MLOpSupportLimits } from './op-support-limits.js';
 import {
   installGeneratedBuilderMethods,
   type GeneratedMLGraphBuilderMethods,
 } from './generated/builder-methods.js';
 
 export * from './generated/builder-options.js';
+export type { MLRankRange, MLTensorLimits, MLOpSupportLimits } from './op-support-limits.js';
 
 export type MLPowerPreference = 'default' | 'high-performance' | 'low-power';
 
@@ -23,6 +25,8 @@ export type MLOperandDataType =
   | 'uint64'
   | 'int8'
   | 'uint8'
+  | 'bfloat16'
+  | 'float8e4m3'
   | 'int4'
   | 'uint4';
 
@@ -237,6 +241,11 @@ export class MLContext {
   private _destroyed = false;
 
   constructor(private readonly _handle: number) {}
+
+  // Temporary JS implementation until RustNN provides opSupportLimits().
+  opSupportLimits(): MLOpSupportLimits {
+    return createOpSupportLimits();
+  }
 
   get nativeHandle(): number {
     if (this._destroyed) {
