@@ -18,17 +18,23 @@ This is a Node polyfill (not a browser implementation). The public API follows t
 - Rust toolchain (`cargo`, `rustc`)
 - Native build toolchain (C/C++ compiler, linker)
 - ONNX Runtime shared library (see below)
-- Local [`rustnn`](https://github.com/rustnn/rustnn) checkout at `../rustnn` relative to this repo (see root `Cargo.toml` `[workspace.dependencies]`)
+- Git access to [`rustnn`](https://github.com/rustnn/rustnn); Cargo pins its revision in `Cargo.lock`
 
-## Local `rustnn` and native addon
+## `rustnn` dependency and native addon
 
-The Node addon is a **Cargo workspace member**. It always links the path dependency in the root `Cargo.toml`, not a crates.io release:
+The Node addon is a **Cargo workspace member**. Its dependency comes from the root `Cargo.toml`:
 
 ```toml
-rustnn = { path = "../rustnn", features = ["onnx-runtime", "dynamic-inputs"] }
+rustnn = { git = "https://github.com/rustnn/rustnn", features = ["onnx-runtime", "dynamic-inputs"] }
 ```
 
 Release builds land in **`target/release/` at the repo root** (`webnnjs/target/release/`), not under `packages/webnn-node/native/target/`. After changing `rustnn` or the native crate, you must rebuild **and** re-stage `index.node`; otherwise Node may keep running an old binary.
+
+To update the pinned Git dependency, run `cargo update -p rustnn`, then
+`npm run build`. A separate rustnn checkout does not affect this dependency.
+When updating, keep `ORT_VERSION` in the Makefile aligned with rustnn's enabled
+ort API feature. The current lockfile uses ort `2.0.0-rc.15` with `api-29`, so
+the Makefile downloads ONNX Runtime `1.29.0`.
 
 ### Recommended build (from repo root)
 
@@ -53,7 +59,7 @@ npm run install-addon -w @webnnjs/webnn-node-native
 
 ### Verify the linked `rustnn`
 
-**Dependency tree** (should show your local path, not crates.io):
+**Dependency tree** (shows the pinned Git revision):
 
 ```bash
 cargo tree -p webnn-node-native -i rustnn
@@ -62,7 +68,7 @@ cargo tree -p webnn-node-native -i rustnn
 Example:
 
 ```text
-rustnn v0.5.11 (C:\git\rustnn-workspace\rustnn)
+rustnn v0.6.0 (https://github.com/rustnn/rustnn#b3186d1e)
 └── webnn-node-native v0.1.0 (...\webnnjs\packages\webnn-node\native)
 ```
 
@@ -99,9 +105,9 @@ npm run build
 
 This runs, in order:
 
-1. **Native addon** — `cargo build --release` (workspace → `target/release/`), then `install-addon.mjs` copies the cdylib to `packages/webnn-node/native/index.node`
-2. **webnn-node** — regenerates `MLGraphBuilder` methods from `webnn.idl`, compiles TypeScript
-3. **demo** — compiles demo TypeScript
+1. Regenerate `MLGraphBuilder` methods from `webnn.idl`.
+2. Build the native addon with `cargo build --release`, then stage it as `packages/webnn-node/native/index.node`.
+3. Compile the webnn-node and demo TypeScript packages.
 
 Build individual packages:
 
@@ -204,6 +210,10 @@ The validation runner uses upstream `resources/testharness.js` and each file's
 polyfill. Build once, then run all validation files or filter individual subtests:
 
 ```bash
+# via Makefile
+make test-wpt-validation
+
+# or using individual commands
 npm run build
 npm run test:wpt:fetch
 export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
@@ -212,6 +222,9 @@ npm run test:wpt:validation -- --file argMinMax
 npm run test:wpt:validation -- 'argMin' --skip 'rank'
 npm run test:wpt:validation -- --file argMinMax --list
 npm run test:wpt:validation -- --report-json /tmp/validation.json --exit-zero
+# Make builds first and downloads/configures ONNX Runtime:
+make test-wpt-validation WPT_DIR=../wpt
+make test-wpt-validation WPT_DIR=../wpt TEST_FILTER=argMin WPT_ARGS='--report-json /tmp/validation.json --exit-zero'
 # Use an existing WPT checkout instead of fetching:
 node scripts/wpt/run-validation.mjs --wpt-dir ../wpt --file relu
 ```
