@@ -9,12 +9,15 @@
     "demo"
   ],
   "scripts": {
-    "build": "npm --prefix packages/webnn-node/native run build && npm --prefix packages/webnn-node run build && npm --prefix demo run build",
+    "build": "npm --prefix packages/webnn-node run build && npm --prefix demo run build",
     "demo": "npm run build && npm --prefix demo run demo",
     "demo:builder": "npm run build && npm --prefix demo run demo:builder",
     "demo:run": "npm --prefix demo run demo",
     "test:wpt:fetch": "node scripts/fetch-wpt.mjs",
     "test:wpt:run": "npm run build && node scripts/wpt/run-conformance.mjs",
+    "test:wpt:validation": "node scripts/wpt/run-validation.mjs",
+    "test:op-support-limits": "tsc -p packages/webnn-node/tsconfig.build.json && node --test packages/webnn-node/test/op-support-limits.test.mjs",
+    "test:bridge-errors": "npm --prefix packages/webnn-node run build && node --test packages/webnn-node/test/bridge-errors.test.mjs",
     "sync:idl": "node scripts/sync-idl-from-wpt.mjs",
     "clean": "rm -rf packages/webnn-node/dist demo/dist"
   },

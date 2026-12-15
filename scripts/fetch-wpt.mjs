@@ -11,7 +11,7 @@ const wptDir = process.env.WPT_DIR ?? path.join(cacheDir, 'wpt');
 const repo = 'https://github.com/web-platform-tests/wpt.git';
 
 // webnnjs only needs IDL + WebNN tests/resources (not the full ~160k-file WPT tree).
-const SPARSE_CONE_PATHS = ['interfaces', 'webnn'];
+const SPARSE_CONE_PATHS = ['interfaces', 'resources', 'webnn'];
 
 function run(cmd, args, cwd = root) {
   return new Promise((resolve, reject) => {

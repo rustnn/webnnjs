@@ -18,17 +18,23 @@ This is a Node polyfill (not a browser implementation). The public API follows t
 - Rust toolchain (`cargo`, `rustc`)
 - Native build toolchain (C/C++ compiler, linker)
 - ONNX Runtime shared library (see below)
-- Local [`rustnn`](https://github.com/rustnn/rustnn) checkout at `../rustnn` relative to this repo (see root `Cargo.toml` `[workspace.dependencies]`)
+- Git access to [`rustnn`](https://github.com/rustnn/rustnn); Cargo pins its revision in `Cargo.lock`
 
-## Local `rustnn` and native addon
+## `rustnn` dependency and native addon
 
-The Node addon is a **Cargo workspace member**. It always links the path dependency in the root `Cargo.toml`, not a crates.io release:
+The Node addon is a **Cargo workspace member**. Its dependency comes from the root `Cargo.toml`:
 
 ```toml
-rustnn = { path = "../rustnn", features = ["onnx-runtime", "dynamic-inputs"] }
+rustnn = { git = "https://github.com/rustnn/rustnn", features = ["onnx-runtime", "dynamic-inputs"] }
 ```
 
 Release builds land in **`target/release/` at the repo root** (`webnnjs/target/release/`), not under `packages/webnn-node/native/target/`. After changing `rustnn` or the native crate, you must rebuild **and** re-stage `index.node`; otherwise Node may keep running an old binary.
+
+To update the pinned Git dependency, run `cargo update -p rustnn`, then
+`npm run build`. A separate rustnn checkout does not affect this dependency.
+When updating, keep `ORT_VERSION` in the Makefile aligned with rustnn's enabled
+ort API feature. The current lockfile uses ort `2.0.0-rc.15` with `api-29`, so
+the Makefile downloads ONNX Runtime `1.29.0`.
 
 ### Recommended build (from repo root)
 
@@ -53,7 +59,7 @@ npm run install-addon -w @webnnjs/webnn-node-native
 
 ### Verify the linked `rustnn`
 
-**Dependency tree** (should show your local path, not crates.io):
+**Dependency tree** (shows the pinned Git revision):
 
 ```bash
 cargo tree -p webnn-node-native -i rustnn
@@ -62,7 +68,7 @@ cargo tree -p webnn-node-native -i rustnn
 Example:
 
 ```text
-rustnn v0.5.11 (C:\git\rustnn-workspace\rustnn)
+rustnn v0.6.0 (https://github.com/rustnn/rustnn#b3186d1e)
 └── webnn-node-native v0.1.0 (...\webnnjs\packages\webnn-node\native)
 ```
 
@@ -99,9 +105,9 @@ npm run build
 
 This runs, in order:
 
-1. **Native addon** — `cargo build --release` (workspace → `target/release/`), then `install-addon.mjs` copies the cdylib to `packages/webnn-node/native/index.node`
-2. **webnn-node** — regenerates `MLGraphBuilder` methods from `webnn.idl`, compiles TypeScript
-3. **demo** — compiles demo TypeScript
+1. Regenerate `MLGraphBuilder` methods from `webnn.idl`.
+2. Build the native addon with `cargo build --release`, then stage it as `packages/webnn-node/native/index.node`.
+3. Compile the webnn-node and demo TypeScript packages.
 
 Build individual packages:
 
@@ -150,7 +156,7 @@ npm run test:wpt:fetch
 This runs `scripts/fetch-wpt.mjs`, which:
 
 1. Creates `.cache/` if needed
-2. On first run: shallow sparse clone (`--depth 1`, `--filter=blob:none`) of only `interfaces/` and `webnn/` → `.cache/wpt`
+2. On first run: shallow sparse clone (`--depth 1`, `--filter=blob:none`) of `interfaces/`, `resources/`, and `webnn/` → `.cache/wpt`
 3. On later runs: `git fetch` + `reset --hard origin/master` (same sparse paths; no full ~160k-file checkout)
 
 Override the location with `WPT_DIR` (same as rustnnpt).
@@ -196,6 +202,54 @@ Common options (pass after `--`):
 Float16 WPT tests require `Float16Array` (Node 24+ by default, or Node 22 with `--js-float16array`).
 
 Set `ORT_DYLIB_PATH` (or `demo/.env`) before running; the harness searches common ORT locations if unset.
+
+### Run WebNN validation tests
+
+The validation runner uses upstream `resources/testharness.js` and each file's
+`META: script` dependencies, executing the original assertions against the Node
+polyfill. Build once, then run all validation files or filter individual subtests:
+
+```bash
+# via Makefile
+make test-wpt-validation
+
+# or using individual commands
+npm run build
+npm run test:wpt:fetch
+export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
+npm run test:wpt:validation
+npm run test:wpt:validation -- --file argMinMax
+npm run test:wpt:validation -- 'argMin' --skip 'rank'
+npm run test:wpt:validation -- --file argMinMax --list
+npm run test:wpt:validation -- --report-json /tmp/validation.json --exit-zero
+# Make builds first and downloads/configures ONNX Runtime:
+make test-wpt-validation WPT_DIR=../wpt
+make test-wpt-validation WPT_DIR=../wpt TEST_FILTER=argMin WPT_ARGS='--report-json /tmp/validation.json --exit-zero'
+# Use an existing WPT checkout instead of fetching:
+node scripts/wpt/run-validation.mjs --wpt-dir ../wpt --file relu
+```
+
+Names have the form `cpu::argMinMax::[argMin] Test with default options.`.
+Like rustnn's WPT trials, a positional filter matches a substring of the full
+name; `--exact` matches the entire name, and repeatable `--skip TEXT` excludes
+matches. `--list` lists selected tests without loading the native addon or running
+setup/test bodies. `--file` accepts a basename with or without `.https.any.js`.
+
+The default variant is `cpu`; use `--device gpu` or `--device npu` to select
+another WPT variant. Each file runs in a separate process, with a default
+120-second deadline (`--timeout-ms N`). Crashes, load errors, setup failures,
+and timeouts are reported as harness errors, and subsequent files still run.
+The runner prints each subtest status, failure details, and totals. JSON reports
+include all subtest results, harness status, captured worker output, and file
+durations; `WPT_REPORT_JSON` also sets the report path.
+
+Validation failures are expected while API validation and `opSupportLimits()`
+are incomplete. Exit status is 1 for test/harness failures and 2 for invalid
+arguments or a missing corpus; `--exit-zero` allows collecting a failing run
+successfully. Configure ORT through the environment for this runner;
+`demo/.env` is not loaded. `Float16Array` tests need Node 24+ (or the Node 22 flag
+mentioned above). This exercises the Node polyfill, without browser DOM or worker
+coverage.
 
 ## Run demos
 

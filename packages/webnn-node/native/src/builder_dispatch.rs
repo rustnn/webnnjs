@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    nerr, operand_descriptor, register_operand_inferred, BuilderEntry, TensorDescriptorWire,
+    builder_error, nerr, operand_descriptor, register_operand_inferred, BuilderEntry,
+    TensorDescriptorWire,
 };
 
 pub use crate::generated::builder_ops::dispatch_builder_op;
@@ -55,11 +56,8 @@ pub fn missing_field(op: &str, field: &str) -> Error {
     )
 }
 
-pub fn op_err(op: &str, err: impl std::fmt::Display) -> Error {
-    nerr(
-        Status::GenericFailure,
-        format!("MLGraphBuilder.{op} failed: {err}"),
-    )
+pub fn op_err(op: &str, err: impl Into<rustnn::error::Error>) -> Error {
+    builder_error(&format!("MLGraphBuilder.{op}"), err)
 }
 
 pub fn parse_options<T: DeserializeOwned + Default>(value: Option<Value>) -> Result<T> {

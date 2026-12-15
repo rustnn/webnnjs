@@ -14,4 +14,5 @@ if (candidates.length === 0) {
   );
 }
 
-module.exports = require(candidates[0]);
+const { wrapNativeErrors } = require('./error-bridge.js');
+module.exports = wrapNativeErrors(require(candidates[0]));

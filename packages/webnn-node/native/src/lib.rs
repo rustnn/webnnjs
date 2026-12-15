@@ -12,7 +12,6 @@ use rustnn::mlcontext::{
     MLOperand, MLOperandDescriptor, MLPowerPreference, MLTensor, MLTensorDescriptor,
 };
 use rustnn::operator_enums::MLOperandDataType;
-use rustnn::validator::{ContextProperties, GraphValidator, ValidationArtifacts};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -105,6 +104,33 @@ fn nerr(status: Status, message: impl Into<String>) -> Error {
     Error::new(status, message.into())
 }
 
+// Keep validation failures distinguishable from backend, cache, and internal
+// failures. The JS bridge turns InvalidArg into an actual JavaScript TypeError,
+// for synchronous calls and promise rejections alike.
+fn builder_error(context: &str, err: impl Into<rustnn::error::Error>) -> Error {
+    use rustnn::error::{Error as RustnnError, GraphBuilderError as BuilderError};
+    let err = err.into();
+    let status = match &err {
+        RustnnError::GraphBuilderError {
+            source:
+                BuilderError::AllowedDataTypes(_)
+                | BuilderError::EmptyOutputHashMap
+                | BuilderError::DuplicateOutput { .. }
+                | BuilderError::EmptyInputName(_)
+                | BuilderError::EmptyOutputName(_)
+                | BuilderError::RequestedInputAsOutput { .. }
+                | BuilderError::RequestedConstantAsOutput { .. }
+                | BuilderError::InvalidOperand(_)
+                | BuilderError::ShapeInferenceError { .. }
+                | BuilderError::WrongConstantSize { .. }
+                | BuilderError::BuildWithInvalidOperand { .. }
+                | BuilderError::OutputNameConflictsWithOperand { .. },
+        } => Status::InvalidArg,
+        _ => Status::GenericFailure,
+    };
+    nerr(status, format!("{context} failed: {err}"))
+}
+
 fn lock_store() -> Result<std::sync::MutexGuard<'static, Store>> {
     STATE
         .lock()
@@ -144,19 +170,7 @@ pub(crate) fn parse_data_type(raw: &str) -> Result<MLOperandDataType> {
 }
 
 fn rustnn_dtype_to_string(dtype: DataType) -> String {
-    match dtype {
-        DataType::Int4 => "int4",
-        DataType::Uint4 => "uint4",
-        DataType::Float16 => "float16",
-        DataType::Float32 => "float32",
-        DataType::Int32 => "int32",
-        DataType::Uint32 => "uint32",
-        DataType::Int8 => "int8",
-        DataType::Uint8 => "uint8",
-        DataType::Int64 => "int64",
-        DataType::Uint64 => "uint64",
-    }
-    .to_string()
+    dtype.as_str().to_string()
 }
 
 fn descriptor_shape(desc: &rustnn::graph::OperandDescriptor) -> Vec<usize> {
@@ -209,54 +223,35 @@ fn io_names_from_graph_info(graph_info: &GraphInfo) -> (Vec<String>, Vec<String>
     (input_names, output_names)
 }
 
-fn meta_from_artifacts(artifacts: &ValidationArtifacts, graph_path: &Path) -> LoadMeta {
-    let mut inputs = HashMap::new();
-    for (name, desc) in &artifacts.input_names_to_descriptors {
-        inputs.insert(
-            name.clone(),
-            LoadTensorMeta {
-                data_type: rustnn_dtype_to_string(desc.data_type),
-                shape: descriptor_shape(desc),
-            },
-        );
-    }
-
-    let mut outputs = HashMap::new();
-    for (name, desc) in &artifacts.output_names_to_descriptors {
-        outputs.insert(
-            name.clone(),
-            LoadTensorMeta {
-                data_type: rustnn_dtype_to_string(desc.data_type),
-                shape: descriptor_shape(desc),
-            },
-        );
-    }
-
-    let (input_names, output_names) = if !artifacts.input_names_to_descriptors.is_empty() {
-        let mut input_names: Vec<String> = artifacts
-            .input_names_to_descriptors
-            .keys()
-            .cloned()
-            .collect();
-        input_names.sort();
-        let mut output_names: Vec<String> = artifacts
-            .output_names_to_descriptors
-            .keys()
-            .cloned()
-            .collect();
-        output_names.sort();
-        (input_names, output_names)
-    } else {
-        (Vec::new(), Vec::new())
+fn meta_from_graph_info(graph: &GraphInfo, graph_path: &Path) -> Result<LoadMeta> {
+    let (input_descriptors, output_descriptors) = graph.io_binding_maps().map_err(|e| {
+        nerr(
+            Status::GenericFailure,
+            format!("invalid graph IO bindings: {e}"),
+        )
+    })?;
+    let to_meta = |descriptors: HashMap<String, rustnn::graph::OperandDescriptor>| {
+        descriptors
+            .into_iter()
+            .map(|(name, desc)| {
+                (
+                    name,
+                    LoadTensorMeta {
+                        data_type: rustnn_dtype_to_string(desc.data_type),
+                        shape: descriptor_shape(&desc),
+                    },
+                )
+            })
+            .collect()
     };
-
-    LoadMeta {
+    let (input_names, output_names) = io_names_from_graph_info(graph);
+    Ok(LoadMeta {
         graph_path: graph_path.display().to_string(),
         input_names,
         output_names,
-        inputs,
-        outputs,
-    }
+        inputs: to_meta(input_descriptors),
+        outputs: to_meta(output_descriptors),
+    })
 }
 
 fn candidate_graph_names() -> &'static [&'static str] {
@@ -416,7 +411,7 @@ fn write_tensor_bytes(context: &mut MLContext, tensor: &MLTensor, data: &[u8]) -
                 .write_tensor(tensor, &values)
                 .map_err(|e| nerr(Status::GenericFailure, format!("writeTensor failed: {e}")))
         }
-        MLOperandDataType::Float16 => {
+        MLOperandDataType::Float16 | MLOperandDataType::Bfloat16 => {
             let values = bytes_to_pod::<u16>(data)?;
             context
                 .write_tensor(tensor, &values)
@@ -452,7 +447,7 @@ fn write_tensor_bytes(context: &mut MLContext, tensor: &MLTensor, data: &[u8]) -
                 .write_tensor(tensor, &values)
                 .map_err(|e| nerr(Status::GenericFailure, format!("writeTensor failed: {e}")))
         }
-        MLOperandDataType::Uint8 => {
+        MLOperandDataType::Uint8 | MLOperandDataType::Float8e4m3 => {
             let values = bytes_to_pod::<u8>(data)?;
             context
                 .write_tensor(tensor, &values)
@@ -523,7 +518,7 @@ fn read_tensor_bytes(context: &mut MLContext, tensor: &MLTensor) -> Result<Vec<u
                 .map_err(|e| nerr(Status::GenericFailure, format!("readTensor failed: {e}")))?;
             Ok(bytemuck::cast_slice(&values).to_vec())
         }
-        MLOperandDataType::Uint8 => {
+        MLOperandDataType::Uint8 | MLOperandDataType::Float8e4m3 => {
             let mut values = vec![0u8; logical];
             context
                 .read_tensor(tensor, &mut values)
@@ -537,7 +532,7 @@ fn read_tensor_bytes(context: &mut MLContext, tensor: &MLTensor) -> Result<Vec<u
                 .map_err(|e| nerr(Status::GenericFailure, format!("readTensor failed: {e}")))?;
             Ok(values)
         }
-        MLOperandDataType::Float16 => {
+        MLOperandDataType::Float16 | MLOperandDataType::Bfloat16 => {
             let mut values = vec![0u16; logical / 2];
             context
                 .read_tensor(tensor, &mut values)
@@ -651,7 +646,7 @@ pub fn builder_input(builder_handle: u32, name: String, descriptor_json: String)
         let operand = builder
             .builder
             .input(&name, &operand_desc)
-            .map_err(|e| nerr(Status::GenericFailure, format!("builder.input failed: {e}")))?;
+            .map_err(|e| builder_error("builder.input", e))?;
         let rustnn_id = builder.next_rustnn_operand_id;
         builder.next_rustnn_operand_id = builder.next_rustnn_operand_id.saturating_add(1);
         Ok(register_operand(
@@ -727,12 +722,9 @@ pub async fn builder_build(
             }
 
             let mut builder = builder_entry.builder;
-            let graph = builder.build(&rust_outputs).map_err(|e| {
-                nerr(
-                    Status::GenericFailure,
-                    format!("MLGraphBuilder::build failed: {e}"),
-                )
-            })?;
+            let graph = builder
+                .build(&rust_outputs)
+                .map_err(|e| builder_error("MLGraphBuilder::build", e))?;
 
             let graph_handle = session.next_graph_handle;
             session.next_graph_handle = session.next_graph_handle.saturating_add(1);
@@ -924,27 +916,7 @@ pub async fn load_webnn_model(
             )
         })?;
 
-        let context_props = ContextProperties {
-            tensor_byte_length_limit: 1_000_000_000_000usize,
-            ..Default::default()
-        };
-        let artifacts = GraphValidator::new(&graph_info, context_props)
-            .validate()
-            .map_err(|e| {
-                nerr(
-                    Status::GenericFailure,
-                    format!("graph validation failed: {e}"),
-                )
-            })?;
-        let meta = meta_from_artifacts(&artifacts, &resolved_path);
-        let (input_names, output_names) = io_names_from_graph_info(&graph_info);
-        let mut meta = meta;
-        if !input_names.is_empty() {
-            meta.input_names = input_names;
-        }
-        if !output_names.is_empty() {
-            meta.output_names = output_names;
-        }
+        let meta = meta_from_graph_info(&graph_info, &resolved_path)?;
 
         with_context(context_handle, |session| {
             let mut builder = MLGraphBuilder::new(&mut session.context).map_err(|e| {
