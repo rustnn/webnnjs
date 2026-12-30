@@ -259,41 +259,18 @@ fn meta_from_artifacts(artifacts: &ValidationArtifacts, graph_path: &Path) -> Lo
     }
 }
 
-fn candidate_graph_names() -> &'static [&'static str] {
-    &[
-        "graph.webnn",
-        "model.webnn",
-        "smollm.webnn",
-        "webnn.webnn",
-        "graph.json",
-        "model.json",
-        "webnn.json",
-    ]
-}
-
-fn looks_like_graph_json(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
-        return false;
-    };
-
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("manifest")
-        || lower.contains("tokenizer")
-        || lower == "config.json"
-        || lower == "generation_config.json"
-    {
-        return false;
-    }
-
-    let Ok(contents) = std::fs::read_to_string(path) else {
-        return false;
-    };
-
-    contents.contains("\"operations\"") && contents.contains("\"operands\"")
+fn has_webnn_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "webnn")
 }
 
 fn find_webnn_graph_path(path_or_dir: &Path) -> Result<PathBuf> {
     if path_or_dir.is_file() {
+        if !has_webnn_extension(path_or_dir) {
+            return Err(nerr(
+                Status::InvalidArg,
+                format!("Expected a .webnn graph file: {}", path_or_dir.display()),
+            ));
+        }
         return Ok(path_or_dir.to_path_buf());
     }
 
@@ -307,58 +284,29 @@ fn find_webnn_graph_path(path_or_dir: &Path) -> Result<PathBuf> {
         ));
     }
 
-    for name in candidate_graph_names() {
+    for name in ["graph.webnn", "model.webnn", "smollm.webnn", "webnn.webnn"] {
         let candidate = path_or_dir.join(name);
-        if candidate.exists() {
+        if candidate.is_file() {
             return Ok(candidate);
         }
     }
 
-    let mut webnn_files = Vec::new();
-    let mut json_files = Vec::new();
-
-    for entry in WalkDir::new(path_or_dir)
+    WalkDir::new(path_or_dir)
         .max_depth(6)
         .into_iter()
         .filter_map(std::result::Result::ok)
-    {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let ext = path
-            .extension()
-            .and_then(|v| v.to_str())
-            .map(|v| v.to_ascii_lowercase());
-
-        match ext.as_deref() {
-            Some("webnn") => webnn_files.push(path.to_path_buf()),
-            Some("json") if looks_like_graph_json(path) => {
-                json_files.push(path.to_path_buf());
-            }
-            _ => {}
-        }
-    }
-
-    webnn_files.sort();
-    json_files.sort();
-
-    if let Some(path) = webnn_files.first() {
-        return Ok(path.clone());
-    }
-
-    if let Some(path) = json_files.first() {
-        return Ok(path.clone());
-    }
-
-    Err(nerr(
-        Status::GenericFailure,
-        format!(
-            "unable to locate WebNN graph file under {}",
-            path_or_dir.display()
-        ),
-    ))
+        .map(walkdir::DirEntry::into_path)
+        .filter(|path| has_webnn_extension(path) && path.is_file())
+        .min()
+        .ok_or_else(|| {
+            nerr(
+                Status::GenericFailure,
+                format!(
+                    "unable to locate a .webnn graph under {}",
+                    path_or_dir.display()
+                ),
+            )
+        })
 }
 
 fn with_context<F, T>(context_handle: u32, f: F) -> Result<T>

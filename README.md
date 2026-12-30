@@ -4,6 +4,8 @@ Node.js WebNN-flavor API backed by `rustnn` and ONNX Runtime via a Rust napi-rs 
 
 This is a Node polyfill (not a browser implementation). The public API follows the [W3C WebNN IDL](https://www.w3.org/TR/webnn/), with Node-only helpers for Hub model loading.
 
+Model loading accepts a `.webnn` file or searches a directory for one. JSON metadata and weight manifests are ignored during graph discovery.
+
 ## Layout
 
 - `packages/webnn-node/` — TypeScript WebNN API (`MLContext`, `MLGraphBuilder`, …)
