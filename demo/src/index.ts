@@ -13,7 +13,6 @@ import * as path from 'node:path';
 import { findFileRecursive } from './fs-utils.js';
 import { ensureOrtDylibPath } from './ort-env.js';
 
-const REPO_ID = 'tarekziade/SmolLM-135M-webnn';
 const PROMPT_TEXT = process.env.DEMO_PROMPT ?? 'Once upon a time';
 const MAX_NEW_TOKENS = Number(process.env.DEMO_MAX_NEW_TOKENS ?? '24');
 
@@ -348,6 +347,22 @@ function encodedIds(encoded: { ids?: number[]; getIds?: () => number[] }): numbe
   throw new Error('Tokenizer encode() result did not expose token IDs');
 }
 
+async function loadModel() {
+  const { DEMO_MODEL_DIR: directory, DEMO_REPO_ID: repo } = process.env;
+  const options = { accelerated: true, powerPreference: 'high-performance' } as const;
+  if (directory) {
+    const context = await ml.createContext(options);
+    try {
+      return { context, snapshotPath: directory, ...(await context.loadModel(directory)) };
+    } catch (error) {
+      context.destroy();
+      throw error;
+    }
+  }
+  if (repo) return ml.loadModelFromHub(repo, options);
+  throw new Error('Set DEMO_MODEL_DIR or DEMO_REPO_ID to a SmolLM model with .webnn, .safetensors and tokenizer.json files.');
+}
+
 async function main(): Promise<void> {
   if (!Number.isFinite(MAX_NEW_TOKENS) || MAX_NEW_TOKENS <= 0) {
     throw new Error(
@@ -360,13 +375,10 @@ async function main(): Promise<void> {
 
   console.log(`Using ORT_DYLIB_PATH=${process.env.ORT_DYLIB_PATH}`);
 
-  const { context, graph, meta, snapshotPath } = await ml.loadModelFromHub(REPO_ID, {
-    accelerated: true,
-    powerPreference: 'high-performance',
-  });
+  const { context, graph, meta, snapshotPath } = await loadModel();
 
   try {
-    console.log(`Downloaded snapshot: ${snapshotPath}`);
+    console.log(`Model directory: ${snapshotPath}`);
     console.log(`Resolved WebNN graph: ${meta.graphPath}`);
     console.log(`Context accelerated: ${context.accelerated}`);
 

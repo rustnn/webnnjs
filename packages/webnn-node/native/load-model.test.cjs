@@ -37,3 +37,27 @@ test('loadWebnnModel discovers only .webnn files', async (t) => {
   fs.copyFileSync(json, preferred);
   await assert.rejects(load(preferred), /failed to load WebNN graph/);
 });
+
+test('loadWebnnModel reports I/O descriptors and preserves output order', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webnn-bindings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'pair.webnn');
+  fs.writeFileSync(file, `webnn_graph "pair" v1 {
+    inputs { x: f32[2]; }
+    nodes { positive = relu(x); negative = neg(x); }
+    outputs { positive; negative; }
+  }`);
+  const context = native.createContext('{"accelerated":false}');
+  try {
+    const { graphHandle, metaJson } = await native.loadWebnnModel(context, file);
+    native.destroyGraph(context, graphHandle);
+    const meta = JSON.parse(metaJson);
+    const descriptor = { dataType: 'float32', shape: [2] };
+    assert.deepEqual(meta.inputNames, ['x']);
+    assert.deepEqual(meta.outputNames, ['positive', 'negative']);
+    assert.deepEqual(meta.inputs, { x: descriptor });
+    assert.deepEqual(meta.outputs, { positive: descriptor, negative: descriptor });
+  } finally {
+    native.destroyContext(context);
+  }
+});
