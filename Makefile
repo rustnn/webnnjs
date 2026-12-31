@@ -1,5 +1,5 @@
 NPM ?= npm
-ORT_VERSION ?= 1.23.2
+ORT_VERSION ?= 1.29.0
 ORT_BASE ?= https://github.com/microsoft/onnxruntime/releases/download/v$(ORT_VERSION)
 ORT_DIR ?= target/onnxruntime
 

@@ -4,6 +4,10 @@ Node.js WebNN-flavor API backed by `rustnn` and ONNX Runtime via a Rust napi-rs 
 
 This is a Node polyfill (not a browser implementation). The public API follows the [W3C WebNN IDL](https://www.w3.org/TR/webnn/), with Node-only helpers for Hub model loading.
 
+Pass a `.webnn` file or a directory containing one to `MLContext.loadModel()`.
+Keep external weights in a matching `.safetensors` file beside the graph.
+[Convert legacy weights](https://github.com/rustnn/webnn-graph/blob/main/docs/external-weights.md#legacy-migration) before loading older models.
+
 ## Layout
 
 - `packages/webnn-node/` — TypeScript WebNN API (`MLContext`, `MLGraphBuilder`, …)
@@ -18,55 +22,13 @@ This is a Node polyfill (not a browser implementation). The public API follows t
 - Rust toolchain (`cargo`, `rustc`)
 - Native build toolchain (C/C++ compiler, linker)
 - ONNX Runtime shared library (see below)
-- Local [`rustnn`](https://github.com/rustnn/rustnn) checkout at `../rustnn` relative to this repo (see root `Cargo.toml` `[workspace.dependencies]`)
 
-## Local `rustnn` and native addon
+## RustNN dependency
 
-The Node addon is a **Cargo workspace member**. It always links the path dependency in the root `Cargo.toml`, not a crates.io release:
-
-```toml
-rustnn = { path = "../rustnn", features = ["onnx-runtime", "dynamic-inputs"] }
-```
-
-Release builds land in **`target/release/` at the repo root** (`webnnjs/target/release/`), not under `packages/webnn-node/native/target/`. After changing `rustnn` or the native crate, you must rebuild **and** re-stage `index.node`; otherwise Node may keep running an old binary.
-
-### Recommended build (from repo root)
-
-```bash
-npm install
-npm run build
-```
-
-That runs `cargo build --release`, then `scripts/install-addon.mjs`, which copies the workspace artifact into `packages/webnn-node/native/index.node` and prints the source path:
-
-```text
-Using native artifact: .../webnnjs/target/release/webnn_node_native.dll
-Installed webnn_node_native.dll -> index.node
-```
-
-If you only changed Rust/`rustnn`:
-
-```bash
-cargo build --release -p webnn-node-native
-npm run install-addon -w @webnnjs/webnn-node-native
-```
-
-### Verify the linked `rustnn`
-
-**Dependency tree** (should show your local path, not crates.io):
-
-```bash
-cargo tree -p webnn-node-native -i rustnn
-```
-
-Example:
-
-```text
-rustnn v0.5.11 (C:\git\rustnn-workspace\rustnn)
-└── webnn-node-native v0.1.0 (...\webnnjs\packages\webnn-node\native)
-```
-
-**Install script** — confirm it points at `webnnjs/target/release/`, not an old `native/target/` copy. If the path or timestamp looks wrong after a rebuild, Node is likely loading a stale `.node` file (see [Native addon staging](#native-addon-staging)).
+The native addon uses the Git dependency in the root `Cargo.toml`. Check the resolved
+revision with `cargo tree -p webnn-node-native -i rustnn`. After changing RustNN,
+rebuild the addon and run the [staging step](#native-addon-staging).
+Run `node --test packages/webnn-node/native/load-model.test.cjs` after building.
 
 ## ONNX Runtime
 
@@ -141,7 +103,7 @@ Optional: `npm run build:napi -w @webnnjs/webnn-node-native` uses `@napi-rs/cli`
 
 ## WPT cache
 
-Same pattern as [rustnnpt](https://github.com/rustnn/rustnnpt): shallow-clone the WPT repo into `.cache/wpt` (never committed).
+Fetch a shallow WPT checkout into `.cache/wpt` (gitignored).
 
 ```bash
 npm run test:wpt:fetch
@@ -153,7 +115,7 @@ This runs `scripts/fetch-wpt.mjs`, which:
 2. On first run: shallow sparse clone (`--depth 1`, `--filter=blob:none`) of only `interfaces/` and `webnn/` → `.cache/wpt`
 3. On later runs: `git fetch` + `reset --hard origin/master` (same sparse paths; no full ~160k-file checkout)
 
-Override the location with `WPT_DIR` (same as rustnnpt).
+Override the location with `WPT_DIR`.
 
 After fetch, useful paths include:
 
@@ -225,11 +187,15 @@ A + B =   [ 6, 8, 10, 12 ]
 
 Source: [`demo/src/builder-add.ts`](demo/src/builder-add.ts)
 
-### 2. SmolLM text generation (Hugging Face Hub)
+### 2. SmolLM text generation
 
-Downloads `tarekziade/SmolLM-135M-webnn`, loads the WebNN graph via `MLContext`, and runs autoregressive generation.
+Supply a SmolLM-135M export with the KV cache layout expected by the
+[demo](demo/src/index.ts), a `.webnn` graph, SafeTensors weights and `tokenizer.json`.
+Set `DEMO_MODEL_DIR` to an absolute directory or `DEMO_REPO_ID` to a Hub repository.
+The local directory takes precedence.
 
 ```bash
+export DEMO_MODEL_DIR=/absolute/path/to/smollm
 npm run demo
 ```
 

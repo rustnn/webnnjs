@@ -39,10 +39,7 @@ function constantRawLength(raw) {
 
 const LARGE_SCALAR_INLINE_BYTES_THRESHOLD = 8 * 1024 * 1024;
 
-/**
- * Match rustnnpt build-graph-json: large scalar-fill constants are runtime inputs,
- * not inlined graph constants.
- */
+// Pass large scalar fills as runtime inputs to avoid expanding them in the graph.
 export function shouldInlineConstant(input) {
   if (input.constant !== true) return false;
   const dt = input?.descriptor?.dataType ?? 'float32';

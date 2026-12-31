@@ -5,14 +5,13 @@ use std::sync::{LazyLock, Mutex};
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use rustnn::graph::{get_static_or_max_size, DataType, GraphInfo};
+use rustnn::graph::{get_static_or_max_size, GraphInfo, OperandDescriptor};
 use rustnn::loader::load_graph_from_path;
 use rustnn::mlcontext::{
     MLContext, MLContextOptions, MLGraph, MLGraphBuilder, MLNamedOperands, MLNamedTensors,
     MLOperand, MLOperandDescriptor, MLPowerPreference, MLTensor, MLTensorDescriptor,
 };
 use rustnn::operator_enums::MLOperandDataType;
-use rustnn::validator::{ContextProperties, GraphValidator, ValidationArtifacts};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -143,29 +142,6 @@ pub(crate) fn parse_data_type(raw: &str) -> Result<MLOperandDataType> {
     }
 }
 
-fn rustnn_dtype_to_string(dtype: DataType) -> String {
-    match dtype {
-        DataType::Int4 => "int4",
-        DataType::Uint4 => "uint4",
-        DataType::Float16 => "float16",
-        DataType::Float32 => "float32",
-        DataType::Int32 => "int32",
-        DataType::Uint32 => "uint32",
-        DataType::Int8 => "int8",
-        DataType::Uint8 => "uint8",
-        DataType::Int64 => "int64",
-        DataType::Uint64 => "uint64",
-    }
-    .to_string()
-}
-
-fn descriptor_shape(desc: &rustnn::graph::OperandDescriptor) -> Vec<usize> {
-    desc.shape
-        .iter()
-        .map(|d| get_static_or_max_size(d) as usize)
-        .collect()
-}
-
 fn wire_descriptor(raw: &TensorDescriptorWire) -> Result<MLTensorDescriptor> {
     let data_type = parse_data_type(&raw.data_type)?;
     let mut descriptor = MLTensorDescriptor::new(data_type, raw.shape.clone());
@@ -209,91 +185,56 @@ fn io_names_from_graph_info(graph_info: &GraphInfo) -> (Vec<String>, Vec<String>
     (input_names, output_names)
 }
 
-fn meta_from_artifacts(artifacts: &ValidationArtifacts, graph_path: &Path) -> LoadMeta {
-    let mut inputs = HashMap::new();
-    for (name, desc) in &artifacts.input_names_to_descriptors {
-        inputs.insert(
-            name.clone(),
-            LoadTensorMeta {
-                data_type: rustnn_dtype_to_string(desc.data_type),
-                shape: descriptor_shape(desc),
-            },
-        );
-    }
+fn tensor_metadata(
+    descriptors: HashMap<String, OperandDescriptor>,
+) -> Result<HashMap<String, LoadTensorMeta>> {
+    descriptors
+        .into_iter()
+        .map(|(name, desc)| {
+            let data_type = desc.data_type.as_str();
+            parse_data_type(data_type)?;
+            let shape = desc
+                .shape
+                .iter()
+                .map(|d| get_static_or_max_size(d) as usize)
+                .collect();
+            Ok((
+                name,
+                LoadTensorMeta {
+                    data_type: data_type.into(),
+                    shape,
+                },
+            ))
+        })
+        .collect()
+}
 
-    let mut outputs = HashMap::new();
-    for (name, desc) in &artifacts.output_names_to_descriptors {
-        outputs.insert(
-            name.clone(),
-            LoadTensorMeta {
-                data_type: rustnn_dtype_to_string(desc.data_type),
-                shape: descriptor_shape(desc),
-            },
-        );
-    }
-
-    let (input_names, output_names) = if !artifacts.input_names_to_descriptors.is_empty() {
-        let mut input_names: Vec<String> = artifacts
-            .input_names_to_descriptors
-            .keys()
-            .cloned()
-            .collect();
-        input_names.sort();
-        let mut output_names: Vec<String> = artifacts
-            .output_names_to_descriptors
-            .keys()
-            .cloned()
-            .collect();
-        output_names.sort();
-        (input_names, output_names)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
-    LoadMeta {
+fn model_metadata(graph: &GraphInfo, graph_path: &Path) -> Result<LoadMeta> {
+    let (inputs, outputs) = graph
+        .io_binding_maps()
+        .map_err(|e| nerr(Status::InvalidArg, format!("invalid graph bindings: {e}")))?;
+    let (input_names, output_names) = io_names_from_graph_info(graph);
+    Ok(LoadMeta {
         graph_path: graph_path.display().to_string(),
         input_names,
         output_names,
-        inputs,
-        outputs,
-    }
+        inputs: tensor_metadata(inputs)?,
+        outputs: tensor_metadata(outputs)?,
+    })
 }
 
-fn candidate_graph_names() -> &'static [&'static str] {
-    &[
-        "graph.webnn",
-        "model.webnn",
-        "smollm.webnn",
-        "webnn.webnn",
-        "graph.json",
-        "model.json",
-        "webnn.json",
-    ]
-}
-
-fn looks_like_graph_json(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
-        return false;
-    };
-
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("manifest")
-        || lower.contains("tokenizer")
-        || lower == "config.json"
-        || lower == "generation_config.json"
-    {
-        return false;
-    }
-
-    let Ok(contents) = std::fs::read_to_string(path) else {
-        return false;
-    };
-
-    contents.contains("\"operations\"") && contents.contains("\"operands\"")
+fn has_webnn_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "webnn")
 }
 
 fn find_webnn_graph_path(path_or_dir: &Path) -> Result<PathBuf> {
     if path_or_dir.is_file() {
+        if !has_webnn_extension(path_or_dir) {
+            return Err(nerr(
+                Status::InvalidArg,
+                format!("Expected a .webnn graph file: {}", path_or_dir.display()),
+            ));
+        }
         return Ok(path_or_dir.to_path_buf());
     }
 
@@ -307,58 +248,29 @@ fn find_webnn_graph_path(path_or_dir: &Path) -> Result<PathBuf> {
         ));
     }
 
-    for name in candidate_graph_names() {
+    for name in ["graph.webnn", "model.webnn", "smollm.webnn", "webnn.webnn"] {
         let candidate = path_or_dir.join(name);
-        if candidate.exists() {
+        if candidate.is_file() {
             return Ok(candidate);
         }
     }
 
-    let mut webnn_files = Vec::new();
-    let mut json_files = Vec::new();
-
-    for entry in WalkDir::new(path_or_dir)
+    WalkDir::new(path_or_dir)
         .max_depth(6)
         .into_iter()
         .filter_map(std::result::Result::ok)
-    {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let ext = path
-            .extension()
-            .and_then(|v| v.to_str())
-            .map(|v| v.to_ascii_lowercase());
-
-        match ext.as_deref() {
-            Some("webnn") => webnn_files.push(path.to_path_buf()),
-            Some("json") if looks_like_graph_json(path) => {
-                json_files.push(path.to_path_buf());
-            }
-            _ => {}
-        }
-    }
-
-    webnn_files.sort();
-    json_files.sort();
-
-    if let Some(path) = webnn_files.first() {
-        return Ok(path.clone());
-    }
-
-    if let Some(path) = json_files.first() {
-        return Ok(path.clone());
-    }
-
-    Err(nerr(
-        Status::GenericFailure,
-        format!(
-            "unable to locate WebNN graph file under {}",
-            path_or_dir.display()
-        ),
-    ))
+        .map(walkdir::DirEntry::into_path)
+        .filter(|path| has_webnn_extension(path) && path.is_file())
+        .min()
+        .ok_or_else(|| {
+            nerr(
+                Status::GenericFailure,
+                format!(
+                    "unable to locate a .webnn graph under {}",
+                    path_or_dir.display()
+                ),
+            )
+        })
 }
 
 fn with_context<F, T>(context_handle: u32, f: F) -> Result<T>
@@ -410,6 +322,10 @@ pub(crate) fn register_operand_inferred(builder: &mut BuilderEntry, operand: MLO
 
 fn write_tensor_bytes(context: &mut MLContext, tensor: &MLTensor, data: &[u8]) -> Result<()> {
     match tensor.data_type() {
+        MLOperandDataType::Bfloat16 | MLOperandDataType::Float8e4m3 => Err(nerr(
+            Status::InvalidArg,
+            format!("unsupported dataType '{}'", tensor.data_type().as_str()),
+        )),
         MLOperandDataType::Float32 => {
             let values = bytes_to_pod::<f32>(data)?;
             context
@@ -481,6 +397,10 @@ fn write_tensor_bytes(context: &mut MLContext, tensor: &MLTensor, data: &[u8]) -
 fn read_tensor_bytes(context: &mut MLContext, tensor: &MLTensor) -> Result<Vec<u8>> {
     let logical = tensor.rustnn_required_bytes();
     match tensor.data_type() {
+        MLOperandDataType::Bfloat16 | MLOperandDataType::Float8e4m3 => Err(nerr(
+            Status::InvalidArg,
+            format!("unsupported dataType '{}'", tensor.data_type().as_str()),
+        )),
         MLOperandDataType::Float32 => {
             let mut values = vec![0f32; logical / 4];
             context
@@ -924,27 +844,7 @@ pub async fn load_webnn_model(
             )
         })?;
 
-        let context_props = ContextProperties {
-            tensor_byte_length_limit: 1_000_000_000_000usize,
-            ..Default::default()
-        };
-        let artifacts = GraphValidator::new(&graph_info, context_props)
-            .validate()
-            .map_err(|e| {
-                nerr(
-                    Status::GenericFailure,
-                    format!("graph validation failed: {e}"),
-                )
-            })?;
-        let meta = meta_from_artifacts(&artifacts, &resolved_path);
-        let (input_names, output_names) = io_names_from_graph_info(&graph_info);
-        let mut meta = meta;
-        if !input_names.is_empty() {
-            meta.input_names = input_names;
-        }
-        if !output_names.is_empty() {
-            meta.output_names = output_names;
-        }
+        let meta = model_metadata(&graph_info, &resolved_path)?;
 
         with_context(context_handle, |session| {
             let mut builder = MLGraphBuilder::new(&mut session.context).map_err(|e| {
